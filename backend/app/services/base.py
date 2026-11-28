@@ -14,6 +14,17 @@ class BaseModuleService:
     STATUS_ORDER: list[str] = []
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
+    # 动作允许的起始状态：未列出的动作不限制，列出的动作不得跳级执行。
+    ACTION_SOURCES: dict[str, list[str]] = {}
+
+    @staticmethod
+    def is_blank(value: Any) -> bool:
+        """判断字段是否缺报：None 或空白字符串算缺报，数值 0 是有效读数。"""
+        if value is None:
+            return True
+        if isinstance(value, str):
+            return not value.strip()
+        return False
 
     def list_entries(
         self,
@@ -46,7 +57,7 @@ class BaseModuleService:
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         missing = [
             field for field in self.REQUIRED_FIELDS
-            if not str(values.get(field) or "").strip()
+            if self.is_blank(values.get(field))
         ]
         if missing:
             return None, missing
@@ -59,13 +70,24 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
         target = self.ACTION_RULES.get(action)
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+        sources = self.ACTION_SOURCES.get(action)
+        if sources is not None and entry.get("status") not in sources:
+            if entry.get("status") == target:
+                # 同一动作的重复请求（如回包中断后重试）沿用原结果，不重复流转。
+                return entry, f"{self.ENTITY}已处于{target}，重复请求沿用原结果"
+            return None, f"{self.ENTITY}当前状态「{entry.get('status')}」，不能执行{action}"
         entry["status"] = target
         entry["pending"] = target != self.STATUS_ORDER[-1]
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
